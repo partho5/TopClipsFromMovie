@@ -1,0 +1,8 @@
+black
+ruff
+pytest
+opencv-python
+scenedetect[opencv]
+librosa
+numpy
+soundfile
