@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import subprocess
 import logging
-from typing import Tuple, Dict, Any
+from typing import List, Tuple, Dict, Any
 
 logger = logging.getLogger("movie_excitement_extractor")
 
@@ -174,5 +174,61 @@ def extract_and_format_clip(
     cmd_str = " ".join(cmd)
     logger.info(f"Executing extraction: {cmd_str}")
     
+    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+    return cmd_str
+
+def merge_clips_with_crossfade(
+    clip_paths: List[str],
+    clip_durations: List[float],
+    transition_duration: float,
+    has_audio: bool,
+    output_path: str,
+) -> str:
+    """
+    Merges 2+ pre-extracted clips (same resolution/codec, e.g. all produced by
+    extract_and_format_clip) into a single output, joined by ffmpeg xfade (video)
+    and acrossfade (audio) crossfade transitions.
+
+    clip_durations must be the actual duration of each corresponding clip in
+    clip_paths, used to compute cumulative xfade offsets. Returns the exact
+    ffmpeg command executed.
+    """
+    if len(clip_paths) < 2:
+        raise ValueError("merge_clips_with_crossfade requires at least 2 clips.")
+
+    cmd = ["ffmpeg", "-y"]
+    for p in clip_paths:
+        cmd += ["-i", p]
+
+    filter_parts = []
+    prev_v = "0:v"
+    prev_a = "0:a"
+    cumulative = clip_durations[0]
+    k = len(clip_paths)
+    for j in range(1, k):
+        offset = cumulative - transition_duration * j
+        out_v = f"v{j}" if j < k - 1 else "vout"
+        out_a = f"a{j}" if j < k - 1 else "aout"
+        filter_parts.append(
+            f"[{prev_v}][{j}:v]xfade=transition=fade:duration={transition_duration:.6f}:offset={offset:.6f}[{out_v}]"
+        )
+        if has_audio:
+            filter_parts.append(f"[{prev_a}][{j}:a]acrossfade=d={transition_duration:.6f}[{out_a}]")
+        prev_v = out_v
+        prev_a = out_a
+        cumulative += clip_durations[j]
+
+    filter_complex = ";".join(filter_parts)
+
+    cmd += ["-filter_complex", filter_complex, "-map", f"[{prev_v}]"]
+    if has_audio:
+        cmd += ["-map", f"[{prev_a}]", "-c:a", "aac"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-c:v", "libx264", output_path]
+
+    cmd_str = " ".join(cmd)
+    logger.info(f"Executing crossfade merge: {cmd_str}")
+
     subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
     return cmd_str

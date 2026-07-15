@@ -2,7 +2,7 @@ import argparse
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from movie_excitement_extractor import extract_excitement_clips
+from movie_excitement_extractor import extract_excitement_clips, extract_montage_clips
 
 def parse_resolutions(res_str: str) -> list:
     if not res_str:
@@ -102,7 +102,29 @@ def main() -> None:
     parser.add_argument(
         "--min-gap", type=float, default=None,
         help="Minimum seconds between two selected clip start times, to avoid near-duplicate/overlapping "
-             "clips from the same spike. Defaults to the clip duration (-t), guaranteeing non-overlapping clips."
+             "clips from the same spike. Defaults to the clip duration (-t) in normal mode, or to "
+             "--montage-subclip-duration in --montage mode."
+    )
+
+    # Montage mode
+    parser.add_argument(
+        "--montage", action="store_true",
+        help="Instead of n standalone clips, build n reels, each a crossfade montage of "
+             "--montage-clips-per-reel short highlight sub-clips. In this mode, -n means "
+             "'number of reels' (a cap, same quality-gated selection as normal mode applies "
+             "to the underlying sub-clips)."
+    )
+    parser.add_argument(
+        "--montage-subclip-duration", type=float, default=15.0,
+        help="Duration in seconds of each highlight sub-clip within a reel (--montage mode only)."
+    )
+    parser.add_argument(
+        "--montage-clips-per-reel", type=int, default=5,
+        help="Number of sub-clips merged into each reel (--montage mode only)."
+    )
+    parser.add_argument(
+        "--montage-transition-duration", type=float, default=1.0,
+        help="Crossfade transition duration in seconds between sub-clips within a reel (--montage mode only)."
     )
 
     args = parser.parse_args()
@@ -138,30 +160,46 @@ def main() -> None:
         sys.exit(1)
 
     print(f"Found {len(movie_files)} movie file(s) to process.")
-    
+
+    common_kwargs = dict(
+        n=args.n,
+        w_audio=args.w_audio,
+        w_light=args.w_light,
+        bonus_factor=args.bonus_factor,
+        sigma_threshold=args.sigma_threshold,
+        scaler_type=args.scaler,
+        scene_threshold=args.scene_threshold,
+        canvas_resolutions=args.resolutions,
+        fusion_method=args.fusion_method,
+        start_sec=args.start,
+        end_sec=args.end,
+        min_sigma=args.min_sigma,
+        min_gap=args.min_gap,
+    )
+    if args.montage:
+        extract_fn = extract_montage_clips
+        mode_kwargs = dict(
+            subclip_duration=args.montage_subclip_duration,
+            clips_per_reel=args.montage_clips_per_reel,
+            transition_duration=args.montage_transition_duration,
+        )
+        unit_label = "reels"
+    else:
+        extract_fn = extract_excitement_clips
+        mode_kwargs = dict(t=args.t)
+        unit_label = "clips"
+
     # Process movies
     if len(movie_files) == 1:
         # Process sequentially if only 1 movie to simplify logs/output
         movie = movie_files[0]
         try:
             print(f"Processing movie: {movie}")
-            extract_excitement_clips(
+            extract_fn(
                 movie_path=movie,
                 output_dir=args.output_dir,
-                n=args.n,
-                t=args.t,
-                w_audio=args.w_audio,
-                w_light=args.w_light,
-                bonus_factor=args.bonus_factor,
-                sigma_threshold=args.sigma_threshold,
-                scaler_type=args.scaler,
-                scene_threshold=args.scene_threshold,
-                canvas_resolutions=args.resolutions,
-                fusion_method=args.fusion_method,
-                start_sec=args.start,
-                end_sec=args.end,
-                min_sigma=args.min_sigma,
-                min_gap=args.min_gap
+                **common_kwargs,
+                **mode_kwargs,
             )
             print(f"Successfully processed {movie}")
         except Exception as e:
@@ -170,7 +208,7 @@ def main() -> None:
     else:
         # Process concurrently (concurrency scaling)
         print(f"Processing {len(movie_files)} movies concurrently with max concurrency of {args.concurrency}...")
-        
+
         with ThreadPoolExecutor(max_workers=args.concurrency) as executor:
             futures = {}
             for movie in movie_files:
@@ -178,33 +216,21 @@ def main() -> None:
                 movie_out_dir = None
                 if args.output_dir:
                     movie_out_dir = os.path.join(args.output_dir, movie_basename)
-                
+
                 future = executor.submit(
-                    extract_excitement_clips,
+                    extract_fn,
                     movie_path=movie,
                     output_dir=movie_out_dir,
-                    n=args.n,
-                    t=args.t,
-                    w_audio=args.w_audio,
-                    w_light=args.w_light,
-                    bonus_factor=args.bonus_factor,
-                    sigma_threshold=args.sigma_threshold,
-                    scaler_type=args.scaler,
-                    scene_threshold=args.scene_threshold,
-                    canvas_resolutions=args.resolutions,
-                    fusion_method=args.fusion_method,
-                    start_sec=args.start,
-                    end_sec=args.end,
-                    min_sigma=args.min_sigma,
-                    min_gap=args.min_gap
+                    **common_kwargs,
+                    **mode_kwargs,
                 )
                 futures[future] = movie
-                
+
             for future in as_completed(futures):
                 movie = futures[future]
                 try:
                     res = future.result()
-                    print(f"Successfully processed movie: {movie}. Log saved to {res['log_file']}. Generated {res['actual_n']} clips.")
+                    print(f"Successfully processed movie: {movie}. Log saved to {res['log_file']}. Generated {res['actual_n']} {unit_label}.")
                 except Exception as e:
                     print(f"Error processing movie {movie}: {e}", file=sys.stderr)
 

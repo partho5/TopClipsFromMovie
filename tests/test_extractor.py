@@ -1,3 +1,4 @@
+from unittest.mock import patch, MagicMock
 import pytest
 import numpy as np
 from movie_excitement_extractor.scoring import (
@@ -8,7 +9,7 @@ from movie_excitement_extractor.scoring import (
     get_scaler,
     select_top_candidates,
 )
-from movie_excitement_extractor.video import calculate_scale_and_pad
+from movie_excitement_extractor.video import calculate_scale_and_pad, merge_clips_with_crossfade
 
 def test_z_score_scaler():
     scaler = ZScoreScaler()
@@ -168,4 +169,52 @@ def test_select_top_candidates_caps_at_n():
     selected = select_top_candidates(candidates, fused_scores, n=2, min_sigma=-100.0, min_gap=1.0)
 
     assert selected == [3, 2]  # highest scores first, capped at n=2
+
+
+def test_merge_clips_with_crossfade_offset_chain():
+    # Verifies the cumulative xfade/acrossfade offset math for a 3-clip chain
+    # without invoking real ffmpeg: offset_j = sum(durations[0:j]) - j*transition_duration.
+    with patch("movie_excitement_extractor.video.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0)
+        cmd = merge_clips_with_crossfade(
+            clip_paths=["a.mp4", "b.mp4", "c.mp4"],
+            clip_durations=[15.0, 15.0, 15.0],
+            transition_duration=1.0,
+            has_audio=True,
+            output_path="out.mp4",
+        )
+
+    mock_run.assert_called_once()
+    assert "xfade=transition=fade:duration=1.000000:offset=14.000000[v1]" in cmd
+    assert "xfade=transition=fade:duration=1.000000:offset=28.000000[vout]" in cmd
+    assert "acrossfade=d=1.000000[a1]" in cmd
+    assert "acrossfade=d=1.000000[aout]" in cmd
+    assert cmd.count("-i ") == 3
+    assert "-map [vout]" in cmd and "-map [aout]" in cmd
+
+
+def test_merge_clips_with_crossfade_no_audio():
+    with patch("movie_excitement_extractor.video.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0)
+        cmd = merge_clips_with_crossfade(
+            clip_paths=["a.mp4", "b.mp4"],
+            clip_durations=[10.0, 10.0],
+            transition_duration=2.0,
+            has_audio=False,
+            output_path="out.mp4",
+        )
+
+    assert "acrossfade" not in cmd
+    assert "-an" in cmd
+
+
+def test_merge_clips_with_crossfade_requires_at_least_two_clips():
+    with pytest.raises(ValueError):
+        merge_clips_with_crossfade(
+            clip_paths=["a.mp4"],
+            clip_durations=[10.0],
+            transition_duration=1.0,
+            has_audio=True,
+            output_path="out.mp4",
+        )
 

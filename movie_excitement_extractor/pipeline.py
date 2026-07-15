@@ -15,6 +15,76 @@ def format_movie_time(sec: float) -> str:
     ms = int(round((sec - int(sec)) * 1000))
     return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
 
+def analyze_signal_candidates(
+    movie_path: str,
+    output_dir: str,
+    movie_basename: str,
+    logger: logging.Logger,
+    scene_threshold: float,
+    start_sec: float,
+    end_sec: float,
+    w_audio: float,
+    w_light: float,
+    bonus_factor: float,
+    sigma_threshold: float,
+    scaler_type: str,
+    fusion_method: str,
+) -> Dict[str, Any]:
+    """
+    Stages 1-4 shared by every extraction mode: metadata, audio extraction,
+    candidate scene detection (with optional start/end range filtering),
+    signal delta extraction, and fused excitement scoring.
+    """
+    meta = get_video_metadata(movie_path)
+
+    wav_path = os.path.join(output_dir, f"{movie_basename}_temp.wav")
+    has_audio = extract_audio(movie_path, wav_path)
+
+    candidates = find_scenes(movie_path, threshold=scene_threshold)
+    logger.info(f"PySceneDetect found {len(candidates)} candidate scene cuts.")
+
+    if start_sec is not None or end_sec is not None:
+        orig_len = len(candidates)
+        if start_sec is not None:
+            candidates = [c for c in candidates if c >= start_sec]
+        if end_sec is not None:
+            candidates = [c for c in candidates if c <= end_sec]
+        logger.info(f"Filtered candidate cuts to {len(candidates)} cuts within start range {start_sec}s and end range {end_sec}s (originally {orig_len} cuts).")
+
+    fused_scores = []
+    if len(candidates) > 0:
+        logger.info("Computing signal deltas for candidates...")
+        audio_deltas = compute_audio_deltas(wav_path, candidates, has_audio)
+        light_deltas = compute_light_deltas(movie_path, candidates, meta["fps"], meta["frame_count"])
+
+        logger.info(f"Normalizing signal deltas and computing fused excitement scores (Scaler: {scaler_type})...")
+        audio_scaled, light_scaled, co_occurrence_bonus, fused_scores = compute_fused_score(
+            audio_deltas=audio_deltas,
+            light_deltas=light_deltas,
+            scaler_type=scaler_type,
+            w_audio=w_audio,
+            w_light=w_light,
+            bonus_factor=bonus_factor,
+            sigma_threshold=sigma_threshold,
+            fusion_method=fusion_method
+        )
+
+        logger.debug("-" * 125)
+        logger.debug(f"{'Time (HH:MM:SS)':<18} | {'Audio Delta':<12} | {'Light Delta':<12} | {'Audio Scaled':<12} | {'Light Scaled':<12} | {'Bonus':<10} | {'Fused Score':<12}")
+        logger.debug("-" * 125)
+        for i, ts in enumerate(candidates):
+            time_str = format_movie_time(ts)
+            logger.debug(f"{time_str:<18} | {audio_deltas[i]:<12.6f} | {light_deltas[i]:<12.6f} | {audio_scaled[i]:<12.6f} | {light_scaled[i]:<12.6f} | {co_occurrence_bonus[i]:<10.6f} | {fused_scores[i]:<12.6f}")
+        logger.debug("-" * 125)
+
+    return {
+        "meta": meta,
+        "wav_path": wav_path,
+        "has_audio": has_audio,
+        "candidates": candidates,
+        "fused_scores": fused_scores,
+    }
+
 def extract_excitement_clips(
     movie_path: str,
     output_dir: str = None,
@@ -120,61 +190,35 @@ def extract_excitement_clips(
         return res
 
     try:
-        # Stage 1: Preprocessing & Metadata
-        meta = get_video_metadata(movie_path)
+        # Stages 1-4: Metadata, audio extraction, candidate detection, signal scoring
+        analysis = analyze_signal_candidates(
+            movie_path=movie_path,
+            output_dir=output_dir,
+            movie_basename=movie_basename,
+            logger=logger,
+            scene_threshold=scene_threshold,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            w_audio=w_audio,
+            w_light=w_light,
+            bonus_factor=bonus_factor,
+            sigma_threshold=sigma_threshold,
+            scaler_type=scaler_type,
+            fusion_method=fusion_method,
+        )
+        meta = analysis["meta"]
         duration = meta["duration"]
-        fps = meta["fps"]
         width = meta["width"]
         height = meta["height"]
-        frame_count = meta["frame_count"]
-
-        # Stage 1: Extract Audio
-        wav_path = os.path.join(output_dir, f"{movie_basename}_temp.wav")
-        has_audio = extract_audio(movie_path, wav_path)
-
-        # Stage 2: Candidate scene generation
-        candidates = find_scenes(movie_path, threshold=scene_threshold)
-        logger.info(f"PySceneDetect found {len(candidates)} candidate scene cuts.")
-
-        if start_sec is not None or end_sec is not None:
-            orig_len = len(candidates)
-            if start_sec is not None:
-                candidates = [c for c in candidates if c >= start_sec]
-            if end_sec is not None:
-                candidates = [c for c in candidates if c <= end_sec]
-            logger.info(f"Filtered candidate cuts to {len(candidates)} cuts within start range {start_sec}s and end range {end_sec}s (originally {orig_len} cuts).")
+        wav_path = analysis["wav_path"]
+        has_audio = analysis["has_audio"]
+        candidates = analysis["candidates"]
+        fused_scores = analysis["fused_scores"]
 
         if len(candidates) == 0:
             logger.warning("Shortfall event: No candidate timestamps generated. No exciting moments can be extracted.")
             return _empty_result("No Candidates")
 
-        # Stage 3: Signal extraction per candidate
-        logger.info("Computing signal deltas for candidates...")
-        audio_deltas = compute_audio_deltas(wav_path, candidates, has_audio)
-        light_deltas = compute_light_deltas(movie_path, candidates, fps, frame_count)
-        
-        # Stage 4: Scoring and fusion
-        logger.info(f"Normalizing signal deltas and computing fused excitement scores (Scaler: {scaler_type})...")
-        audio_scaled, light_scaled, co_occurrence_bonus, fused_scores = compute_fused_score(
-            audio_deltas=audio_deltas,
-            light_deltas=light_deltas,
-            scaler_type=scaler_type,
-            w_audio=w_audio,
-            w_light=w_light,
-            bonus_factor=bonus_factor,
-            sigma_threshold=sigma_threshold,
-            fusion_method=fusion_method
-        )
-        
-        # Log candidate score table
-        logger.debug("-" * 125)
-        logger.debug(f"{'Time (HH:MM:SS)':<18} | {'Audio Delta':<12} | {'Light Delta':<12} | {'Audio Scaled':<12} | {'Light Scaled':<12} | {'Bonus':<10} | {'Fused Score':<12}")
-        logger.debug("-" * 125)
-        for i, ts in enumerate(candidates):
-            time_str = format_movie_time(ts)
-            logger.debug(f"{time_str:<18} | {audio_deltas[i]:<12.6f} | {light_deltas[i]:<12.6f} | {audio_scaled[i]:<12.6f} | {light_scaled[i]:<12.6f} | {co_occurrence_bonus[i]:<10.6f} | {fused_scores[i]:<12.6f}")
-        logger.debug("-" * 125)
-        
         # Stage 5: Selection
         gap = min_gap if min_gap is not None else t
         selected_indices = select_top_candidates(

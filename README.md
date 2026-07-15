@@ -20,6 +20,8 @@ The tool processes local movie files through an 8-stage pipeline to select and f
 7. **Clip Extraction**: Cuts a clip starting at each selected timestamp running forward for $t$ seconds, seeking accurately and re-encoding using `ffmpeg` subprocesses (truncating clips if they reach the end of the movie).
 8. **Vertical Canvas Formatting**: Scales and centers the original clip onto a portrait (9:16) black canvas without cropping or reframing, letterboxing/pillarboxing dynamically using `ffmpeg` filter graphs.
 
+An alternate opt-in mode (`--montage`, see below) builds crossfade-stitched highlight reels instead of standalone clips.
+
 ---
 
 ## Installation
@@ -72,6 +74,15 @@ Scan a directory for video files and process them concurrently using multiple th
 python main.py --dir path/to/movie_directory --concurrency 4
 ```
 
+### 5. Building Montage Reels (`--montage`)
+Instead of one clip per exciting moment, `--montage` builds `n` reels, each a crossfade montage of several short highlight sub-clips stitched together — a faster-paced, "hookier" cut than one long clip. In this mode `-n` means *number of reels*:
+```bash
+python main.py path/to/movie.mp4 --montage -n 5 --montage-clips-per-reel 5 --montage-subclip-duration 15 --montage-transition-duration 1
+```
+This selects up to `5 * 5 = 25` top-scoring exciting moments (same quality-gated selection as normal mode), groups them into 5 reels of 5 sub-clips each (reel 1 = the 5 strongest moments overall, reel 2 = the next 5, etc.), extracts a 15-second sub-clip per moment, and crossfades them together into ~71-second reels (`5*15 - 4*1`, since each of the 4 transitions between 5 clips overlaps 1 second).
+
+Sub-clips and reels are cached under `output_dir/.montage_cache/` as they complete, using filenames keyed by timestamp/duration/resolution. If the run is interrupted (crash, ctrl-C, out of disk, etc.), simply **re-run the exact same command** — finished reels and sub-clips are detected on disk and skipped, so only the unfinished work resumes. The cache is deleted automatically only once every requested reel (across every requested resolution) has been built successfully.
+
 ---
 
 ## Customization Parameters
@@ -92,6 +103,15 @@ All parameters can be tuned directly via the CLI:
 | `--output-dir` | *Auto* | Base output folder. Defaults to `output/<movie_basename>/`. |
 | `--start` | *Start of movie* | Restrict candidate search to moments at/after this time (`H:MM:SS`, `M:SS`, or seconds). |
 | `--end` | *End of movie* | Restrict candidate search to moments at/before this time (`H:MM:SS`, `M:SS`, or seconds). |
+
+### Montage Mode Options (`--montage`)
+
+| Argument | Default | Description |
+|---|---|---|
+| `--montage` | *Off* | Enables montage mode. `-n` becomes "number of reels" instead of "number of standalone clips". |
+| `--montage-clips-per-reel` | `5` | Number of short sub-clips crossfaded together into each reel. |
+| `--montage-subclip-duration` | `15.0` | Duration in seconds of each sub-clip within a reel. |
+| `--montage-transition-duration` | `1.0` | Crossfade duration in seconds between sub-clips within a reel. Must be shorter than `--montage-subclip-duration`. |
 
 ### Tuning Clip Quality vs. Quantity (`--min-sigma`)
 `-n` is a ceiling, not a guarantee — clips are only produced for moments that are genuine statistical standouts. Adjust `--min-sigma` to trade off strictness:
