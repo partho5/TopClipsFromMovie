@@ -81,6 +81,8 @@ python main.py path/to/movie.mp4 --montage -n 5 --montage-clips-per-reel 5 --mon
 ```
 This selects up to `5 * 5 = 25` top-scoring exciting moments (same quality-gated selection as normal mode), groups them into 5 reels of 5 sub-clips each (reel 1 = the 5 strongest moments overall, reel 2 = the next 5, etc.), extracts a 15-second sub-clip per moment, and crossfades them together into ~71-second reels (`5*15 - 4*1`, since each of the 4 transitions between 5 clips overlaps 1 second).
 
+The excitement score only decides *which* moments make it into a reel — within a reel, clips always play back in the order they occur in the movie, not in score order, so each reel still reads as a coherent chronological beat rather than jumping around.
+
 Sub-clips and reels are cached under `output_dir/.montage_cache/` as they complete, using filenames keyed by timestamp/duration/resolution. If the run is interrupted (crash, ctrl-C, out of disk, etc.), simply **re-run the exact same command** — finished reels and sub-clips are detected on disk and skipped, so only the unfinished work resumes. The cache is deleted automatically only once every requested reel (across every requested resolution) has been built successfully.
 
 ---

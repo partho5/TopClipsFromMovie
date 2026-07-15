@@ -38,6 +38,10 @@ def extract_montage_clips(
     order (reel 1 = strongest group). A leftover remainder smaller than clips_per_reel
     is dropped rather than shipped as an incomplete reel.
 
+    Score only decides which moments make a reel; within a reel, clips are then
+    re-sorted and merged in chronological (movie timeline) order, not score order,
+    so playback follows the story instead of jumping around by excitement rank.
+
     Sub-clips and reels are cached under output_dir/.montage_cache using deterministic
     filenames; a reel already present on disk is skipped entirely, and a sub-clip
     already extracted is reused. This makes an interrupted run resumable by simply
@@ -199,7 +203,13 @@ def extract_montage_clips(
             res_suffix = f"_{res_w}x{res_h}" if len(canvas_resolutions) > 1 else ""
 
             for reel_idx in range(actual_reels):
-                group = selected_indices[reel_idx * clips_per_reel:(reel_idx + 1) * clips_per_reel]
+                # Which moments belong to this reel is decided by score-rank (reel 1 = the
+                # strongest group of moments overall). But within a reel, clips must play back
+                # in the order they occur in the movie, not in score order, so sort chronologically.
+                group = sorted(
+                    selected_indices[reel_idx * clips_per_reel:(reel_idx + 1) * clips_per_reel],
+                    key=lambda idx: candidates[idx]
+                )
                 first_ts = candidates[group[0]]
                 formatted_time = format_movie_time(first_ts).replace(":", "_").replace(".", "_")
                 reel_filename = f"{movie_basename}_reel_{reel_idx + 1}_{formatted_time}{res_suffix}.mp4"
