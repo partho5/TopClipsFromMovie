@@ -133,4 +133,6 @@ Thumbs.db
 
 # Generated output clips / logs and scratch working files
 /output/
+/assets/*
+!/assets/fonts/
 /scratch/

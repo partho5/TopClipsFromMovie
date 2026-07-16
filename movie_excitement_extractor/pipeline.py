@@ -7,6 +7,7 @@ from .audio import extract_audio, compute_audio_deltas
 from .scene import find_scenes
 from .video import get_video_metadata, compute_light_deltas, extract_and_format_clip
 from .scoring import compute_fused_score, select_top_candidates
+from . import tracking
 
 def format_movie_time(sec: float) -> str:
     h = int(sec // 3600)
@@ -104,6 +105,7 @@ def extract_excitement_clips(
     end_sec: float = None,
     min_sigma: float = 0.75,
     min_gap: float = None,
+    tracking_db_path: str = tracking.DEFAULT_DB_PATH,
 ) -> Dict[str, Any]:
     """
     Main orchestration function running the 8 stages of the movie excitement clip extraction.
@@ -248,28 +250,33 @@ def extract_excitement_clips(
             time_str = format_movie_time(ts)
             logger.info(f"  Moment at {time_str} (score: {fused_scores[idx]:.4f})")
             
+        config_hash = tracking.compute_config_hash(
+            n=n, t=t, w_audio=w_audio, w_light=w_light, bonus_factor=bonus_factor,
+            sigma_threshold=sigma_threshold, scaler_type=scaler_type, scene_threshold=scene_threshold,
+            fusion_method=fusion_method, start_sec=start_sec, end_sec=end_sec,
+            min_sigma=min_sigma, min_gap=min_gap,
+        )
+
         # Stage 6 & 7: Clip extraction & Canvas formatting
         output_files = []
         ffmpeg_commands = []
         for rank, idx in enumerate(selected_indices):
             ts = candidates[idx]
             time_str = format_movie_time(ts)
-            
+
             # Duration truncation logic
             clip_dur = t
             if ts + t > duration:
                 clip_dur = duration - ts
                 logger.info(f"Truncation event: Clip starting at {time_str} runs past movie end. Truncating duration from {t} to {clip_dur:.2f} seconds.")
-                
-            formatted_time = time_str.replace(":", "_").replace(".", "_")
-            
+
             for (res_w, res_h) in canvas_resolutions:
                 suffix = f"_{res_w}x{res_h}" if len(canvas_resolutions) > 1 else ""
-                output_filename = f"{movie_basename}_clip_{rank+1}_{formatted_time}{suffix}.mp4"
+                output_filename = f"{movie_basename}_clip_{rank+1}{suffix}.mp4"
                 output_path = os.path.join(output_dir, output_filename)
-                
+
                 logger.info(f"Extracting clip {rank+1}/{actual_n} ({res_w}x{res_h}) starting at {time_str} (duration: {clip_dur:.2f}s) to {output_path}")
-                
+
                 try:
                     cmd_executed = extract_and_format_clip(
                         video_path=movie_path,
@@ -285,6 +292,17 @@ def extract_excitement_clips(
                     ffmpeg_commands.append(cmd_executed)
                     output_files.append(output_path)
                     logger.info(f"Successfully extracted clip {rank+1} ({res_w}x{res_h}) to {output_path}")
+                    tracking.register_clip(
+                        db_path=tracking_db_path,
+                        movie_path=movie_path,
+                        mode="single",
+                        unit_index=rank + 1,
+                        clip_path=output_path,
+                        resolution=f"{res_w}x{res_h}",
+                        source_timestamps=[ts],
+                        duration_sec=clip_dur,
+                        config_hash=config_hash,
+                    )
                 except Exception as e:
                     logger.error(f"Failed to extract clip starting at {time_str} ({res_w}x{res_h}): {e}")
                 

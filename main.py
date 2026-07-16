@@ -2,7 +2,8 @@ import argparse
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from movie_excitement_extractor import extract_excitement_clips, extract_montage_clips
+from movie_excitement_extractor import extract_excitement_clips, extract_montage_clips, tracking, schedule_pending_clips, facebook_client
+from movie_excitement_extractor.social_scheduler import DEFAULT_DAYS_OF_WEEK, TIME_SLOTS
 
 def parse_resolutions(res_str: str) -> list:
     if not res_str:
@@ -42,6 +43,24 @@ def parse_time_str(time_str: str) -> float:
         raise argparse.ArgumentTypeError(
             f"Invalid time format: '{time_str}'. Must be H:MM:SS, M:SS, or seconds (float/int)."
         )
+
+def run_scheduler(args) -> None:
+    print(f"Checking tracking DB ({args.tracking_db}) for clips pending scheduling"
+          + (f" under '{args.schedule_path}'" if args.schedule_path else "") + "...")
+    days_of_week = [d.strip() for d in args.schedule_days.split(",") if d.strip()]
+    time_slots = [t.strip() for t in args.schedule_times.split(",") if t.strip()]
+    try:
+        scheduled = schedule_pending_clips(
+            db_path=args.tracking_db,
+            platform=args.platform,
+            days_of_week=days_of_week,
+            time_slots=time_slots,
+            path_filter=args.schedule_path,
+        )
+        print(f"Scheduled {len(scheduled)} clip(s) to {args.platform}.")
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -127,7 +146,58 @@ def main() -> None:
         help="Crossfade transition duration in seconds between sub-clips within a reel (--montage mode only)."
     )
 
+    # Tracking / scheduling
+    parser.add_argument(
+        "--tracking-db", type=str, default=tracking.DEFAULT_DB_PATH,
+        help=f"Path to the SQLite tracking database that every produced clip is registered into "
+             f"(default: {tracking.DEFAULT_DB_PATH})."
+    )
+    parser.add_argument(
+        "--schedule", action="store_true",
+        help="After processing, schedule clips registered in the tracking DB that aren't scheduled "
+             "yet as native scheduled Facebook Page posts, following the cadence set by "
+             "--schedule-days and --schedule-times."
+    )
+    parser.add_argument(
+        "--platform", type=str, default="facebook", choices=["facebook"],
+        help="Social platform to schedule clips to (only 'facebook' is implemented so far)."
+    )
+    parser.add_argument(
+        "--schedule-days", type=str, default=",".join(DEFAULT_DAYS_OF_WEEK),
+        help=f"Comma-separated weekdays eligible for posting (e.g. 'Mon,Wed,Fri'). Default: {','.join(DEFAULT_DAYS_OF_WEEK)}"
+    )
+    parser.add_argument(
+        "--schedule-times", type=str, default=",".join(TIME_SLOTS),
+        help=f"Comma-separated time slots (HH:MM, UTC) to fill in order on each eligible day. Default: {','.join(TIME_SLOTS)}"
+    )
+    parser.add_argument(
+        "--facebook-setup", action="store_true",
+        help="Run the one-time interactive wizard that turns a short-lived Facebook token into a "
+             "long-lived Page Access Token and saves it to .env. Run this once before using --schedule."
+    )
+    parser.add_argument(
+        "--schedule-path", type=str, default=None,
+        help="Restrict --schedule to clips whose clip_path or movie_path starts with this value "
+             "(e.g. 'output/Ikka'), so one movie's clips can be scheduled separately from the rest "
+             "of the tracking DB. Omit to schedule every pending clip in the DB."
+    )
+    parser.add_argument(
+        "--schedule-only", action="store_true",
+        help="Run only the social scheduler against the tracking DB and exit -- skips extraction "
+             "entirely. No movie paths or --dir are required in this mode. Combine with "
+             "--schedule-path to target one movie's output folder (e.g. output/Ikka) after the "
+             "fact, without re-running extraction."
+    )
+
     args = parser.parse_args()
+
+    if args.facebook_setup:
+        facebook_client.run_setup_wizard()
+        sys.exit(0)
+
+    if args.schedule_only:
+        run_scheduler(args)
+        sys.exit(0)
 
     if args.start is not None and args.end is not None and args.start >= args.end:
         print(f"Error: --start ({args.start}s) must be before --end ({args.end}s).", file=sys.stderr)
@@ -175,6 +245,7 @@ def main() -> None:
         end_sec=args.end,
         min_sigma=args.min_sigma,
         min_gap=args.min_gap,
+        tracking_db_path=args.tracking_db,
     )
     if args.montage:
         extract_fn = extract_montage_clips
@@ -233,6 +304,9 @@ def main() -> None:
                     print(f"Successfully processed movie: {movie}. Log saved to {res['log_file']}. Generated {res['actual_n']} {unit_label}.")
                 except Exception as e:
                     print(f"Error processing movie {movie}: {e}", file=sys.stderr)
+
+    if args.schedule:
+        run_scheduler(args)
 
 if __name__ == "__main__":
     main()

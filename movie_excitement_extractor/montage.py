@@ -1,12 +1,14 @@
 import os
+import json
 import shutil
 import time
 import logging
 from typing import Dict, Any, List
 
 from .pipeline import analyze_signal_candidates, format_movie_time
-from .video import extract_and_format_clip, merge_clips_with_crossfade
+from .video import extract_and_format_clip, merge_clips_with_crossfade, ensure_font, OVERLAY_TEXT
 from .scoring import select_top_candidates
+from . import tracking
 
 def extract_montage_clips(
     movie_path: str,
@@ -29,6 +31,7 @@ def extract_montage_clips(
     subclip_duration: float = 15.0,
     clips_per_reel: int = 5,
     transition_duration: float = 1.0,
+    tracking_db_path: str = tracking.DEFAULT_DB_PATH,
 ) -> Dict[str, Any]:
     """
     Builds up to n "reel" videos, each a crossfade montage of clips_per_reel short
@@ -195,6 +198,14 @@ def extract_montage_clips(
                 "producing fewer reels instead of padding with weaker moments."
             )
 
+        config_hash = tracking.compute_config_hash(
+            n=n, w_audio=w_audio, w_light=w_light, bonus_factor=bonus_factor,
+            sigma_threshold=sigma_threshold, scaler_type=scaler_type, scene_threshold=scene_threshold,
+            fusion_method=fusion_method, start_sec=start_sec, end_sec=end_sec,
+            min_sigma=min_sigma, min_gap=min_gap, subclip_duration=subclip_duration,
+            clips_per_reel=clips_per_reel, transition_duration=transition_duration,
+        )
+
         output_files = []
         completed_reel_indices = set()
         any_failure = False
@@ -210,12 +221,27 @@ def extract_montage_clips(
                     selected_indices[reel_idx * clips_per_reel:(reel_idx + 1) * clips_per_reel],
                     key=lambda idx: candidates[idx]
                 )
-                first_ts = candidates[group[0]]
-                formatted_time = format_movie_time(first_ts).replace(":", "_").replace(".", "_")
-                reel_filename = f"{movie_basename}_reel_{reel_idx + 1}_{formatted_time}{res_suffix}.mp4"
+                reel_timestamps = [candidates[i] for i in group]
+                reel_filename = f"{movie_basename}_reel_{reel_idx + 1}{res_suffix}.mp4"
                 reel_path = os.path.join(output_dir, reel_filename)
 
-                if os.path.exists(reel_path):
+                # The filename alone no longer encodes which moments/config produced it
+                # (reel_1.mp4 stays reel_1.mp4 across runs), so before trusting an existing
+                # file as "already done", confirm the tracking DB shows it was built from
+                # the *same* selected moments and config as this run. Otherwise it's stale
+                # (e.g. produced under a different --min-sigma) and must be rebuilt.
+                existing = tracking.get_clip_by_path(tracking_db_path, reel_path)
+                is_resumable = (
+                    os.path.exists(reel_path)
+                    and existing is not None
+                    and existing["config_hash"] == config_hash
+                    and json.loads(existing["source_timestamps"]) == reel_timestamps
+                )
+
+                if os.path.exists(reel_path) and not is_resumable:
+                    logger.info(f"Reel {reel_idx + 1} ({res_w}x{res_h}) exists but was built from a different selection/config; rebuilding.")
+
+                if is_resumable:
                     logger.info(f"Reel {reel_idx + 1} ({res_w}x{res_h}) already exists at {reel_path}; skipping (resumed from cache).")
                     output_files.append(reel_path)
                     completed_reel_indices.add(reel_idx)
@@ -259,11 +285,24 @@ def extract_montage_clips(
                         clip_durations=subclip_durs,
                         transition_duration=transition_duration,
                         has_audio=has_audio,
-                        output_path=reel_path
+                        output_path=reel_path,
+                        overlay_text=OVERLAY_TEXT,
+                        overlay_font_path=ensure_font(),
                     )
                     output_files.append(reel_path)
                     completed_reel_indices.add(reel_idx)
                     logger.info(f"Successfully built reel {reel_idx + 1} ({res_w}x{res_h}) at {reel_path}")
+                    tracking.register_clip(
+                        db_path=tracking_db_path,
+                        movie_path=movie_path,
+                        mode="montage",
+                        unit_index=reel_idx + 1,
+                        clip_path=reel_path,
+                        resolution=f"{res_w}x{res_h}",
+                        source_timestamps=reel_timestamps,
+                        duration_sec=sum(subclip_durs) - transition_duration * (len(subclip_durs) - 1),
+                        config_hash=config_hash,
+                    )
                 except Exception as e:
                     any_failure = True
                     logger.error(f"Failed to build reel {reel_idx + 1} ({res_w}x{res_h}): {e}")

@@ -85,6 +85,63 @@ The excitement score only decides *which* moments make it into a reel — within
 
 Sub-clips and reels are cached under `output_dir/.montage_cache/` as they complete, using filenames keyed by timestamp/duration/resolution. If the run is interrupted (crash, ctrl-C, out of disk, etc.), simply **re-run the exact same command** — finished reels and sub-clips are detected on disk and skipped, so only the unfinished work resumes. The cache is deleted automatically only once every requested reel (across every requested resolution) has been built successfully.
 
+Every finished reel (the final output merged from its 15-second sub-clips, not the intermediate sub-clips themselves) gets a **"Full Movie Link" banner** burned in: a yellow rectangle with black text, top-aligned with 10px padding from the top edge, horizontally centered. It's rendered with a bundled font (`assets/fonts/DejaVuSans-Bold.ttf`) so it looks identical regardless of which OS produces the video — if that font file is ever missing (e.g. removed locally), it's downloaded automatically before the next reel is built.
+
+### 6. Tracking & Scheduling (`--tracking-db`, `--schedule`)
+Every clip/reel produced by either mode (regardless of `--output-dir`) is registered into a single SQLite tracking database (default: `output/tracking.db`, override with `--tracking-db path/to.db`). Each row records the movie, mode, source timestamps, resolution, and a hash of the run's config — so a resumed montage run can tell a genuinely finished reel apart from a same-named file left over from a *different* selection/config (e.g. after changing `--min-sigma`) and rebuilds it instead of silently reusing stale content.
+
+#### One-time Facebook setup
+Before scheduling anything, connect a Facebook Page once:
+```bash
+python main.py --facebook-setup
+```
+This interactive wizard walks you through creating a Meta App, pasting a short-lived User Access Token (from the [Graph API Explorer](https://developers.facebook.com/tools/explorer/)), and picking your Page ID. It then exchanges that into a long-lived **Page Access Token** and saves everything to a local `.env` file (already gitignored). Page tokens derived this way don't expire under normal use, so **you never need to refresh it manually** — this is a one-time step.
+
+> Tip: in the Graph API Explorer, click "Add a Permission" and check `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts` **before** clicking "Generate Access Token" — generating the token first only grants basic scopes, and the setup wizard will reject the token with a clear error telling you which permissions are missing.
+
+#### Running the scheduler
+```bash
+# After a normal extraction run, in the same invocation:
+python main.py path/to/movie.mp4 -n 5 --tracking-db output/tracking.db --schedule
+
+# Or separately, any time later, without re-running extraction:
+python main.py --schedule-only --tracking-db output/tracking.db
+
+# Or scoped to just one movie's already-produced clips (e.g. output/Ikka):
+python main.py --schedule-only --tracking-db output/tracking.db --schedule-path output/Ikka
+```
+`--schedule` (combined with an extraction run) or `--schedule-only` (standalone, no movie args needed) uploads every clip in the tracking DB that isn't scheduled yet as a **native Facebook scheduled post** — Facebook itself holds and publishes the video at the chosen time, so nothing needs to keep running locally once it's scheduled. Scheduling is **not automatic**: it only happens when you pass one of these flags explicitly, either in the same command as extraction or in a later, separate invocation.
+
+Posting cadence is controlled by two arrays, `--schedule-days` (which weekdays are eligible) and `--schedule-times` (which time-of-day slots, UTC, to fill on each eligible day, in order). The scheduler looks up the last time already scheduled for the platform, then walks forward through the cadence — filling remaining time slots on that day before moving to the next eligible weekday — so every clip lands at a distinct, increasing time and the Page is never double-booked, even across multiple scoped runs.
+
+```bash
+python main.py --schedule-only --schedule-days Mon,Wed,Fri --schedule-times 10:00,18:00
+```
+
+### 7. Auto-Captioning (Gemini)
+Each scheduled post gets an auto-generated caption instead of an empty description. Alongside every movie file, place a `file_info.json` describing it, e.g. `assets/ikka/Ikka.mkv` → `assets/ikka/file_info.json`:
+```json
+{
+	"contentType": "movie",
+	"movieName": "Ikka",
+	"year": "2026",
+	"genre": ["drama", "thriller", "comedy"],
+	"imdbRating": null,
+	"description": "",
+	"casts": "sunney deol"
+}
+```
+At scheduling time, this metadata is sent to the Gemini API (model `gemini-2.0-flash`) to write a short, plain-sentence caption (no markdown, no hashtags, no emojis) that ends by telling viewers to comment **"Full Movie Link"** — matching the video overlay — to get the full movie. One caption is generated per movie (not per clip) and reused across all of that movie's clips, to stay within free-tier rate limits.
+
+Set your key in `.env` (already gitignored):
+```
+GEMINI_API_KEY=your-key-here
+```
+If the key is missing, the API call fails, or no `file_info.json` is found, scheduling never blocks — it falls back to a fixed template instead:
+```
+[Movie Name] [Year] is a super hit film. this is just a trailer. for full movie comment "Full Movie Link".
+```
+
 ---
 
 ## Customization Parameters
@@ -114,6 +171,19 @@ All parameters can be tuned directly via the CLI:
 | `--montage-clips-per-reel` | `5` | Number of short sub-clips crossfaded together into each reel. |
 | `--montage-subclip-duration` | `15.0` | Duration in seconds of each sub-clip within a reel. |
 | `--montage-transition-duration` | `1.0` | Crossfade duration in seconds between sub-clips within a reel. Must be shorter than `--montage-subclip-duration`. |
+
+### Tracking & Scheduling Options
+
+| Argument | Default | Description |
+|---|---|---|
+| `--tracking-db` | `output/tracking.db` | Path to the SQLite database every produced clip/reel is registered into. |
+| `--schedule` | *Off* | After processing, schedules unscheduled clips in the tracking DB as native Facebook scheduled posts. |
+| `--schedule-only` | *Off* | Runs only the scheduler and exits — skips extraction, no movie paths required. |
+| `--schedule-path` | *None (all clips)* | Restricts scheduling to clips whose path starts with this value (e.g. `output/Ikka`). |
+| `--platform` | `facebook` | Social platform to schedule to. Only `facebook` is implemented so far. |
+| `--schedule-days` | All 7 days | Comma-separated weekdays eligible for posting (e.g. `Mon,Wed,Fri` to restrict). |
+| `--schedule-times` | Hourly, `:20` past each hour | Comma-separated UTC time-of-day slots to fill in order on each eligible day. |
+| `--facebook-setup` | — | Runs the one-time interactive wizard to connect a Facebook Page (see section 6). |
 
 ### Tuning Clip Quality vs. Quantity (`--min-sigma`)
 `-n` is a ceiling, not a guarantee — clips are only produced for moments that are genuine statistical standouts. Adjust `--min-sigma` to trade off strictness:

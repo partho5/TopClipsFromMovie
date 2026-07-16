@@ -6,3 +6,5 @@ scenedetect[opencv]
 librosa
 numpy
 soundfile
+requests
+python-dotenv

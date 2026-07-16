@@ -1,10 +1,40 @@
+import os
 import cv2
 import numpy as np
 import subprocess
 import logging
-from typing import List, Tuple, Dict, Any
+import requests
+from typing import List, Optional, Tuple, Dict, Any
 
 logger = logging.getLogger("movie_excitement_extractor")
+
+OVERLAY_TEXT = "Full Movie Link"
+
+# Bundled at <repo_root>/assets/fonts/DejaVuSans-Bold.ttf so the overlay
+# renders identically regardless of which OS this runs on (no dependency on
+# whatever fonts happen to be installed system-wide). If this file is ever
+# gitignored for exceeding the repo's 1MB bundling threshold, it is
+# downloaded on demand the next time it's needed.
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_FONT_PATH = os.path.join(_REPO_ROOT, "assets", "fonts", "DejaVuSans-Bold.ttf")
+FONT_DOWNLOAD_URL = "https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/master/ttf/DejaVuSans-Bold.ttf"
+
+
+def ensure_font(font_path: str = DEFAULT_FONT_PATH, font_url: str = FONT_DOWNLOAD_URL) -> str:
+    """
+    Ensures the overlay font exists on disk, downloading it if missing, and
+    returns its path.
+    """
+    if os.path.exists(font_path):
+        return font_path
+
+    logger.info(f"Overlay font not found at {font_path}; downloading from {font_url}")
+    os.makedirs(os.path.dirname(font_path), exist_ok=True)
+    resp = requests.get(font_url, timeout=30)
+    resp.raise_for_status()
+    with open(font_path, "wb") as f:
+        f.write(resp.content)
+    return font_path
 
 def get_video_metadata(video_path: str) -> Dict[str, Any]:
     """
@@ -183,6 +213,8 @@ def merge_clips_with_crossfade(
     transition_duration: float,
     has_audio: bool,
     output_path: str,
+    overlay_text: Optional[str] = None,
+    overlay_font_path: Optional[str] = None,
 ) -> str:
     """
     Merges 2+ pre-extracted clips (same resolution/codec, e.g. all produced by
@@ -190,8 +222,15 @@ def merge_clips_with_crossfade(
     and acrossfade (audio) crossfade transitions.
 
     clip_durations must be the actual duration of each corresponding clip in
-    clip_paths, used to compute cumulative xfade offsets. Returns the exact
-    ffmpeg command executed.
+    clip_paths, used to compute cumulative xfade offsets.
+
+    If `overlay_text` is given, the merged output gets a banner burned in on
+    top of the final xfade result: a yellow rectangle with black text,
+    top-aligned with 10px padding from the top edge, horizontally centered.
+    `overlay_font_path` defaults to the bundled DejaVu Sans Bold font
+    (downloaded on demand via ensure_font() if missing).
+
+    Returns the exact ffmpeg command executed.
     """
     if len(clip_paths) < 2:
         raise ValueError("merge_clips_with_crossfade requires at least 2 clips.")
@@ -218,9 +257,21 @@ def merge_clips_with_crossfade(
         prev_a = out_a
         cumulative += clip_durations[j]
 
+    final_v = prev_v
+    if overlay_text:
+        font_path = overlay_font_path or ensure_font()
+        escaped_text = overlay_text.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
+        escaped_font_path = font_path.replace("\\", "/").replace(":", "\\:")
+        filter_parts.append(
+            f"[{prev_v}]drawtext=fontfile='{escaped_font_path}':text='{escaped_text}':"
+            "fontcolor=black:fontsize=48:box=1:boxcolor=yellow:boxborderw=14:"
+            "x=(w-text_w)/2:y=10[vfinal]"
+        )
+        final_v = "vfinal"
+
     filter_complex = ";".join(filter_parts)
 
-    cmd += ["-filter_complex", filter_complex, "-map", f"[{prev_v}]"]
+    cmd += ["-filter_complex", filter_complex, "-map", f"[{final_v}]"]
     if has_audio:
         cmd += ["-map", f"[{prev_a}]", "-c:a", "aac"]
     else:

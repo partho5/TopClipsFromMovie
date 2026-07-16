@@ -30,7 +30,7 @@ def test_montage_merges_subclips_in_chronological_order(tmp_path):
             f.write(b"fake")
         return "fake ffmpeg extract cmd"
 
-    def fake_merge_clips_with_crossfade(clip_paths, clip_durations, transition_duration, has_audio, output_path):
+    def fake_merge_clips_with_crossfade(clip_paths, clip_durations, transition_duration, has_audio, output_path, overlay_text=None, overlay_font_path=None):
         merge_calls.append(list(clip_paths))
         with open(output_path, "wb") as f:
             f.write(b"fake")
@@ -48,6 +48,7 @@ def test_montage_merges_subclips_in_chronological_order(tmp_path):
             subclip_duration=15.0,
             clips_per_reel=3,
             transition_duration=1.0,
+            tracking_db_path=str(tmp_path / "tracking.db"),
         )
 
     assert res["actual_n"] == 1
