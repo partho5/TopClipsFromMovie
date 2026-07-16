@@ -194,7 +194,7 @@ def extract_and_format_clip(
         vf_filter += (
             f",drawtext=fontfile='{escaped_font}':text='{escaped_text}':"
             "fontcolor=black:fontsize=48:box=1:boxcolor=yellow:boxborderw=14:"
-            "x=(w-text_w)/2:y=20"
+            "x=(w-text_w)/2:y=50"
         )
 
     cmd = [

@@ -32,6 +32,7 @@ def extract_montage_clips(
     clips_per_reel: int = 5,
     transition_duration: float = 1.0,
     tracking_db_path: str = tracking.DEFAULT_DB_PATH,
+    cooldown_sec: float = 120.0,
 ) -> Dict[str, Any]:
     """
     Builds up to n "reel" videos, each a crossfade montage of clips_per_reel short
@@ -283,6 +284,9 @@ def extract_montage_clips(
                     output_files.append(reel_path)
                     completed_reel_indices.add(reel_idx)
                     logger.info(f"Successfully built reel {reel_idx + 1} ({res_w}x{res_h}) at {reel_path}")
+                    if cooldown_sec > 0:
+                        logger.info(f"Cooling down for {cooldown_sec:.0f}s before next reel...")
+                        time.sleep(cooldown_sec)
                     tracking.register_clip(
                         db_path=tracking_db_path,
                         movie_path=movie_path,
