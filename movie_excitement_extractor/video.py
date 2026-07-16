@@ -194,7 +194,7 @@ def extract_and_format_clip(
         vf_filter += (
             f",drawtext=fontfile='{escaped_font}':text='{escaped_text}':"
             "fontcolor=black:fontsize=48:box=1:boxcolor=yellow:boxborderw=14:"
-            "x=(w-text_w)/2:y=10"
+            "x=(w-text_w)/2:y=20"
         )
 
     cmd = [
@@ -297,7 +297,7 @@ def merge_clips_with_crossfade(
         filter_parts.append(
             f"[{prev_v}]drawtext=fontfile='{escaped_font_path}':text='{escaped_text}':"
             "fontcolor=black:fontsize=48:box=1:boxcolor=yellow:boxborderw=14:"
-            "x=(w-text_w)/2:y=10[vfinal]"
+            "x=(w-text_w)/2:y=20[vfinal]"
         )
         final_v = "vfinal"
 
