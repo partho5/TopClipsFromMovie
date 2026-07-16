@@ -118,7 +118,7 @@ Posting cadence is controlled by two arrays, `--schedule-days` (which weekdays a
 python main.py --schedule-only --schedule-days Mon,Wed,Fri --schedule-times 10:00,18:00
 ```
 
-### 7. Auto-Captioning (Gemini)
+### 7. Auto-Captioning (Groq)
 Each scheduled post gets an auto-generated caption instead of an empty description. Alongside every movie file, place a `file_info.json` describing it, e.g. `assets/ikka/Ikka.mkv` → `assets/ikka/file_info.json`:
 ```json
 {
@@ -131,11 +131,11 @@ Each scheduled post gets an auto-generated caption instead of an empty descripti
 	"casts": "sunney deol"
 }
 ```
-At scheduling time, this metadata is sent to the Gemini API (model `gemini-2.0-flash`) to write a short, plain-sentence caption (no markdown, no hashtags, no emojis) that ends by telling viewers to comment **"Full Movie Link"** — matching the video overlay — to get the full movie. One caption is generated per movie (not per clip) and reused across all of that movie's clips, to stay within free-tier rate limits.
+At scheduling time, this metadata is sent to the Groq API (model `llama-3.3-70b-versatile`, a non-reasoning instruct model — fast and free-tier friendly, with no chain-of-thought preamble to strip out) to write a short, plain-sentence caption (no markdown, no hashtags, no emojis) that ends by telling viewers to comment **"Full Movie Link"** — matching the video overlay — to get the full movie. One caption is generated per movie (not per clip) and reused across all of that movie's clips, to stay within free-tier rate limits.
 
 Set your key in `.env` (already gitignored):
 ```
-GEMINI_API_KEY=your-key-here
+GROQ_API_KEY=your-key-here
 ```
 If the key is missing, the API call fails, or no `file_info.json` is found, scheduling never blocks — it falls back to a fixed template instead:
 ```
