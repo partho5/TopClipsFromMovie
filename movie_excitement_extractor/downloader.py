@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS movies (
     queued_at   TEXT    NOT NULL,
     updated_at  TEXT    NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scan_state (
+    library     INTEGER NOT NULL,
+    sort        TEXT    NOT NULL,
+    last_page   INTEGER NOT NULL DEFAULT 1,
+    updated_at  TEXT    NOT NULL,
+    PRIMARY KEY (library, sort)
+);
 """
 
 
@@ -167,6 +175,25 @@ def queue_movie(movie_id: int, db_path: str = GLOBAL_DB_PATH) -> Dict[str, Any]:
     return meta
 
 
+def _get_last_page(conn: sqlite3.Connection, library: int, sort: str) -> int:
+    row = conn.execute(
+        "SELECT last_page FROM scan_state WHERE library=? AND sort=?", (library, sort)
+    ).fetchone()
+    return row["last_page"] if row else 1
+
+
+def _set_last_page(conn: sqlite3.Connection, library: int, sort: str, page: int) -> None:
+    conn.execute(
+        """
+        INSERT INTO scan_state (library, sort, last_page, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(library, sort) DO UPDATE SET last_page=excluded.last_page, updated_at=excluded.updated_at
+        """,
+        (library, sort, page, _now_iso()),
+    )
+    conn.commit()
+
+
 def pick_next_movie_id(
     db_path: str = GLOBAL_DB_PATH,
     library: int = DEFAULT_LIBRARY,
@@ -174,8 +201,11 @@ def pick_next_movie_id(
 ) -> Optional[int]:
     """
     Page through the fmftp catalogue and return the first movie ID that isn't
-    already tracked in the global DB (or previously failed). Returns None when
-    the entire catalogue has been processed.
+    already tracked in the global DB (or previously failed). Resumes from the
+    last page scanned for this (library, sort) instead of restarting at page 1,
+    so once the whole catalogue has been seen, later runs cheaply pick up only
+    the new pages fmftp adds over time instead of re-scanning everything.
+    Returns None when no new movie is found through the end of the catalogue.
     """
     conn = get_global_connection(db_path)
     try:
@@ -183,10 +213,10 @@ def pick_next_movie_id(
             row[0]
             for row in conn.execute("SELECT id FROM movies").fetchall()
         }
+        page = _get_last_page(conn, library, sort)
     finally:
         conn.close()
 
-    page = 1
     while True:
         resp = requests.get(
             _MOVIE_LIST_URL,
@@ -203,12 +233,27 @@ def pick_next_movie_id(
         data = resp.json()
         movies = data.get("data", [])
         if not movies:
+            conn = get_global_connection(db_path)
+            try:
+                _set_last_page(conn, library, sort, page)
+            finally:
+                conn.close()
             return None
         for movie in movies:
             mid = movie.get("id")
             if mid and mid not in known_ids:
+                conn = get_global_connection(db_path)
+                try:
+                    _set_last_page(conn, library, sort, page)
+                finally:
+                    conn.close()
                 return mid
         if page >= data.get("pages", 1):
+            conn = get_global_connection(db_path)
+            try:
+                _set_last_page(conn, library, sort, page)
+            finally:
+                conn.close()
             return None
         page += 1
 
