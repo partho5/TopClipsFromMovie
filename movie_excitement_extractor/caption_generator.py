@@ -3,6 +3,11 @@ Generates a Facebook video caption from a movie's file_info.json metadata,
 using the Groq API (free tier). Falls back to a fixed template if the API
 key is missing or the call fails for any reason, so scheduling never blocks
 on caption generation.
+
+Caption format (3 lines, rendered as separate lines on Facebook):
+  Line 1: Movie name
+  Line 2: Short exciting commentary in simple English (includes cast if available)
+  Line 3: "Comment Full Movie Link"
 """
 import os
 import re
@@ -15,18 +20,17 @@ from dotenv import load_dotenv
 
 logger = logging.getLogger("movie_excitement_extractor")
 
-# Non-reasoning instruct model -- fast, free-tier friendly, no chain-of-thought
-# preamble to strip out of the response.
 GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 ENV_GROQ_KEY = "GROQ_API_KEY"
 
 MOVIE_INFO_FILENAME = "file_info.json"
 
-# Facebook's hard limit on video description length.
 FACEBOOK_DESCRIPTION_MAX_LEN = 63206
 
 _MARKDOWN_SYMBOLS_RE = re.compile(r"[*_`#>~\[\]]")
+
+_CTA_LINE = "Comment Full Movie Link"
 
 
 def load_movie_info(movie_path: str) -> Dict[str, Any]:
@@ -46,44 +50,38 @@ def load_movie_info(movie_path: str) -> Dict[str, Any]:
 
 def _fallback_caption(movie_info: Dict[str, Any]) -> str:
     name = movie_info.get("movieName") or "This movie"
-    year = movie_info.get("year")
-    year_part = f" {year}" if year else ""
-    return (
-        f'{name}{year_part} is a super hit film. this is just a trailer. '
-        f'for full movie comment "Full Movie Link".'
-    )
+    lines = [
+        name,
+        "Very good movie. You will love it.",
+        _CTA_LINE,
+    ]
+    return "\n".join(lines)
 
 
-def _sanitize_caption(text: str) -> str:
+def _sanitize_line(text: str) -> str:
     text = _MARKDOWN_SYMBOLS_RE.sub("", text)
-    text = " ".join(text.split())
-    return text[:FACEBOOK_DESCRIPTION_MAX_LEN]
+    return " ".join(text.split())
 
 
-def generate_caption(movie_info: Dict[str, Any], env_path: Optional[str] = None) -> str:
-    """
-    Asks Groq for a plain-sentence Facebook caption built from movie_info
-    (movieName, year, genre, casts, etc.). Falls back to a fixed template on
-    any failure (missing key, network error, malformed response) so this
-    never raises.
-    """
-    load_dotenv(dotenv_path=env_path, override=False)
-    api_key = os.environ.get(ENV_GROQ_KEY)
-    if not api_key:
-        logger.warning("caption_generator: GROQ_API_KEY not set; using fallback caption.")
-        return _fallback_caption(movie_info)
-
-    name = movie_info.get("movieName", "")
-    year = movie_info.get("year", "")
-    genre = ", ".join(movie_info.get("genre") or [])
-    casts = movie_info.get("casts", "")
-
+def _generate_commentary(
+    name: str,
+    year: str,
+    genre: str,
+    casts: str,
+    api_key: str,
+) -> Optional[str]:
+    """Calls Groq to get one short exciting sentence about the movie. Returns None on failure."""
+    cast_instruction = (
+        f"You must say the actor names ({casts}) in the sentence. "
+        if casts else ""
+    )
     prompt = (
-        "Write a single short, exciting Facebook video caption (one or two plain sentences) "
-        f"for a movie trailer clip. Movie: {name} ({year}). Genre: {genre}. Cast: {casts}. "
-        "Do not use any markdown symbols (no asterisks, underscores, hashes, backticks). "
-        "Do not use hashtags or emojis. Reply with only the caption itself, nothing else. "
-        'End the caption by telling viewers to comment "Full Movie Link" to get the full movie.'
+        f"Write one short exciting sentence about the movie \"{name}\" for a Facebook video post. "
+        "Use very simple English words. Easy to understand for people who know basic English only. "
+        f"{cast_instruction}"
+        "Do not use markdown, hashtags, or emojis. "
+        "Reply with only the sentence. Nothing else. "
+        f"Movie: {name} ({year}). Genre: {genre}. Cast: {casts}."
     )
 
     try:
@@ -99,11 +97,43 @@ def generate_caption(movie_info: Dict[str, Any], env_path: Optional[str] = None)
         )
         resp.raise_for_status()
         data = resp.json()
-        caption = data["choices"][0]["message"]["content"]
-        caption = _sanitize_caption(caption)
-        if not caption:
-            raise ValueError("Groq returned an empty caption.")
-        return caption
+        commentary = data["choices"][0]["message"]["content"]
+        commentary = _sanitize_line(commentary)
+        return commentary if commentary else None
     except Exception as e:
-        logger.warning(f"caption_generator: Groq API call failed ({e}); using fallback caption.")
+        logger.warning(f"caption_generator: Groq API call failed ({e}); skipping commentary line.")
+        return None
+
+
+def generate_caption(movie_info: Dict[str, Any], env_path: Optional[str] = None) -> str:
+    """
+    Builds a 3-line Facebook caption:
+      Line 1: movie name
+      Line 2: LLM-generated exciting commentary in simple English (skipped if no metadata or API fails)
+      Line 3: "Comment Full Movie Link"
+    Falls back gracefully on any failure.
+    """
+    load_dotenv(dotenv_path=env_path, override=False)
+    api_key = os.environ.get(ENV_GROQ_KEY)
+
+    name = movie_info.get("movieName") or "This movie"
+    year = movie_info.get("year", "")
+    genre = ", ".join(movie_info.get("genre") or [])
+    casts = movie_info.get("casts", "")
+
+    commentary = None
+    has_enough_metadata = bool(name and name != "This movie")
+
+    if api_key and has_enough_metadata:
+        commentary = _generate_commentary(name, year, genre, casts, api_key)
+    elif not api_key:
+        logger.warning("caption_generator: GROQ_API_KEY not set; using fallback caption.")
         return _fallback_caption(movie_info)
+
+    lines = [name]
+    if commentary:
+        lines.append(commentary)
+    lines.append(_CTA_LINE)
+
+    caption = "\n".join(lines)
+    return caption[:FACEBOOK_DESCRIPTION_MAX_LEN]

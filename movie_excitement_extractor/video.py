@@ -174,17 +174,29 @@ def extract_and_format_clip(
     src_w: int,
     src_h: int,
     has_audio: bool,
-    output_path: str
+    output_path: str,
+    overlay_text: Optional[str] = None,
+    overlay_font_path: Optional[str] = None,
 ) -> str:
     """
     Extracts clip starting at start_time for duration and reformats onto target_w x target_h canvas.
+    If overlay_text is given, burns a yellow banner with black text at the top center.
     Returns the exact ffmpeg command executed.
     """
     new_w, new_h, pad_x, pad_y = calculate_scale_and_pad(src_w, src_h, target_w, target_h)
-    
-    # Construct video filter
+
     vf_filter = f"scale={new_w}:{new_h},pad={target_w}:{target_h}:{pad_x}:{pad_y}:black"
-    
+
+    if overlay_text:
+        font_path = overlay_font_path or ensure_font()
+        escaped_text = overlay_text.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
+        escaped_font = font_path.replace("\\", "/").replace(":", "\\:")
+        vf_filter += (
+            f",drawtext=fontfile='{escaped_font}':text='{escaped_text}':"
+            "fontcolor=black:fontsize=48:box=1:boxcolor=yellow:boxborderw=14:"
+            "x=(w-text_w)/2:y=10"
+        )
+
     cmd = [
         "ffmpeg", "-y",
         "-ss", f"{start_time:.6f}",

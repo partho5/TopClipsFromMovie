@@ -11,7 +11,7 @@ import cv2
 
 from .audio import extract_audio, compute_audio_deltas
 from .scene import find_scenes
-from .video import get_video_metadata, compute_light_deltas, extract_and_format_clip, extract_chunk_video
+from .video import get_video_metadata, compute_light_deltas, extract_and_format_clip, extract_chunk_video, ensure_font, OVERLAY_TEXT
 from .scoring import compute_fused_score, select_top_candidates
 from . import tracking
 
@@ -396,6 +396,8 @@ def extract_excitement_clips(
                         src_h=height,
                         has_audio=has_audio,
                         output_path=output_path,
+                        overlay_text=OVERLAY_TEXT,
+                        overlay_font_path=ensure_font(),
                     )
                     ffmpeg_commands.append(cmd_executed)
                     output_files.append(output_path)
