@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """
-Download a movie from fmftp by ID and run the full TopClips pipeline:
-  fetch metadata -> download .mp4 -> extract clips -> schedule to Facebook
+Automated pipeline: picks the next unprocessed movie from fmftp, downloads it,
+extracts excitement clips, and schedules them to Facebook.
 
-Usage:
-    python download.py <movie_id>
-    python download.py 21027 -n 3 -t 60
+Run with no arguments for fully automated mode:
+    python download.py
+
+Or target a specific movie ID:
+    python download.py 21027
+
+Other commands:
     python download.py --list-queue
 """
 import argparse
@@ -13,9 +17,12 @@ import sys
 
 from movie_excitement_extractor import tracking
 from movie_excitement_extractor.downloader import (
+    DEFAULT_LIBRARY,
+    DEFAULT_SORT,
     DOWNLOAD_DIR,
     GLOBAL_DB_PATH,
     get_global_connection,
+    pick_next_movie_id,
     run_pipeline,
 )
 
@@ -24,7 +31,7 @@ def _list_queue(db_path: str) -> None:
     conn = get_global_connection(db_path)
     try:
         rows = conn.execute(
-            "SELECT id, title, year, status, local_path, updated_at FROM movies ORDER BY queued_at DESC"
+            "SELECT id, title, year, status, updated_at FROM movies ORDER BY queued_at DESC"
         ).fetchall()
     finally:
         conn.close()
@@ -41,11 +48,11 @@ def _list_queue(db_path: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Download and process an fmftp movie through TopClips."
+        description="Download and process the next fmftp movie through TopClips."
     )
     parser.add_argument(
         "movie_id", nargs="?", type=int,
-        help="fmftp movie ID to download and process.",
+        help="Specific fmftp movie ID to process. Omit to auto-pick the next unprocessed movie.",
     )
     parser.add_argument(
         "--list-queue", action="store_true",
@@ -63,6 +70,14 @@ def main() -> None:
         "--tracking-db", type=str, default=tracking.DEFAULT_DB_PATH,
         help=f"Per-clip tracking DB path (default: {tracking.DEFAULT_DB_PATH}).",
     )
+    parser.add_argument(
+        "--library", type=int, default=DEFAULT_LIBRARY,
+        help=f"fmftp library ID to draw from in auto mode (default: {DEFAULT_LIBRARY}).",
+    )
+    parser.add_argument(
+        "--sort", type=str, default=DEFAULT_SORT,
+        help=f"Sort order for auto-picking (default: {DEFAULT_SORT}).",
+    )
     parser.add_argument("-n", type=int, default=5, help="Max clips to extract (default: 5).")
     parser.add_argument("-t", type=float, default=90.0, help="Clip duration in seconds (default: 90).")
 
@@ -72,12 +87,21 @@ def main() -> None:
         _list_queue(args.global_db)
         sys.exit(0)
 
-    if not args.movie_id:
-        parser.print_help()
-        sys.exit(1)
+    movie_id = args.movie_id
+    if movie_id is None:
+        print("Auto-picking next unprocessed movie from fmftp catalogue...")
+        movie_id = pick_next_movie_id(
+            db_path=args.global_db,
+            library=args.library,
+            sort=args.sort,
+        )
+        if movie_id is None:
+            print("No unprocessed movies found in the catalogue.")
+            sys.exit(0)
+        print(f"Selected movie ID: {movie_id}")
 
     run_pipeline(
-        movie_id=args.movie_id,
+        movie_id=movie_id,
         global_db=args.global_db,
         download_dir=args.download_dir,
         tracking_db=args.tracking_db,

@@ -28,7 +28,13 @@ DOWNLOAD_DIR = os.path.join("assets", "download")
 
 _API_BASE = "https://fmftp.net/api"
 _MOVIE_URL = f"{_API_BASE}/movies/{{movie_id}}"
+_MOVIE_LIST_URL = f"{_API_BASE}/movies"
 _STREAM_URL = f"{_API_BASE}/stream/video/stream?type=movies&id={{movie_id}}"
+
+# Default catalogue to pull from when auto-picking the next movie
+DEFAULT_LIBRARY = 1
+DEFAULT_SORT = "release_date"
+DEFAULT_FIELDS = "id,title,genre,year,release_date"
 
 _GLOBAL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS movies (
@@ -159,6 +165,52 @@ def queue_movie(movie_id: int, db_path: str = GLOBAL_DB_PATH) -> Dict[str, Any]:
     finally:
         conn.close()
     return meta
+
+
+def pick_next_movie_id(
+    db_path: str = GLOBAL_DB_PATH,
+    library: int = DEFAULT_LIBRARY,
+    sort: str = DEFAULT_SORT,
+) -> Optional[int]:
+    """
+    Page through the fmftp catalogue and return the first movie ID that isn't
+    already tracked in the global DB (or previously failed). Returns None when
+    the entire catalogue has been processed.
+    """
+    conn = get_global_connection(db_path)
+    try:
+        known_ids = {
+            row[0]
+            for row in conn.execute("SELECT id FROM movies").fetchall()
+        }
+    finally:
+        conn.close()
+
+    page = 1
+    while True:
+        resp = requests.get(
+            _MOVIE_LIST_URL,
+            params={
+                "library": library,
+                "sort": sort,
+                "fields": DEFAULT_FIELDS,
+                "limit": 50,
+                "page": page,
+            },
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        movies = data.get("data", [])
+        if not movies:
+            return None
+        for movie in movies:
+            mid = movie.get("id")
+            if mid and mid not in known_ids:
+                return mid
+        if page >= data.get("pages", 1):
+            return None
+        page += 1
 
 
 def download_movie(
