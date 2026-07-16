@@ -32,6 +32,22 @@ CREATE TABLE IF NOT EXISTS schedule (
     last_error TEXT,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chunk_progress (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    movie_path TEXT NOT NULL,
+    config_hash TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    chunk_start_sec REAL NOT NULL,
+    chunk_end_sec REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'done')),
+    candidates_json TEXT,
+    audio_deltas_json TEXT,
+    light_deltas_json TEXT,
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE(movie_path, config_hash, chunk_index)
+);
 """
 
 def _now_iso() -> str:
@@ -217,5 +233,96 @@ def mark_failed(db_path: str, clip_id: int, error_msg: str) -> None:
             (error_msg, _now_iso(), clip_id),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def upsert_chunk_pending(
+    db_path: str,
+    movie_path: str,
+    config_hash: str,
+    chunk_index: int,
+    chunk_start_sec: float,
+    chunk_end_sec: float,
+) -> None:
+    conn = get_connection(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO chunk_progress
+                (movie_path, config_hash, chunk_index, chunk_start_sec, chunk_end_sec, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?)
+            ON CONFLICT(movie_path, config_hash, chunk_index) DO NOTHING
+            """,
+            (movie_path, config_hash, chunk_index, chunk_start_sec, chunk_end_sec, _now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_chunk_row(
+    db_path: str,
+    movie_path: str,
+    config_hash: str,
+    chunk_index: int,
+) -> Optional[Dict[str, Any]]:
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM chunk_progress WHERE movie_path=? AND config_hash=? AND chunk_index=?",
+            (movie_path, config_hash, chunk_index),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def mark_chunk_done(
+    db_path: str,
+    movie_path: str,
+    config_hash: str,
+    chunk_index: int,
+    candidates: List[float],
+    audio_deltas: List[float],
+    light_deltas: List[float],
+) -> None:
+    conn = get_connection(db_path)
+    try:
+        conn.execute(
+            """
+            UPDATE chunk_progress
+            SET status='done',
+                candidates_json=?,
+                audio_deltas_json=?,
+                light_deltas_json=?,
+                completed_at=?
+            WHERE movie_path=? AND config_hash=? AND chunk_index=?
+            """,
+            (
+                json.dumps(candidates),
+                json.dumps(audio_deltas),
+                json.dumps(light_deltas),
+                _now_iso(),
+                movie_path, config_hash, chunk_index,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_all_chunks(
+    db_path: str,
+    movie_path: str,
+    config_hash: str,
+) -> List[Dict[str, Any]]:
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM chunk_progress WHERE movie_path=? AND config_hash=? ORDER BY chunk_index ASC",
+            (movie_path, config_hash),
+        ).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()

@@ -153,18 +153,9 @@ def extract_montage_clips(
         duration = meta["duration"]
         width = meta["width"]
         height = meta["height"]
-        wav_path = analysis["wav_path"]
         has_audio = analysis["has_audio"]
         candidates = analysis["candidates"]
         fused_scores = analysis["fused_scores"]
-
-        # The temp audio WAV is only needed for signal analysis above; safe to
-        # remove now regardless of how the rest of the montage build goes.
-        if os.path.exists(wav_path):
-            try:
-                os.remove(wav_path)
-            except Exception:
-                pass
 
         if len(candidates) == 0:
             logger.warning("Shortfall event: No candidate timestamps generated. No reels can be built.")

@@ -207,6 +207,26 @@ def extract_and_format_clip(
     subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
     return cmd_str
 
+def extract_chunk_video(
+    movie_path: str,
+    start_sec: float,
+    duration_sec: float,
+    output_path: str,
+) -> None:
+    """Cuts a segment from movie_path using ffmpeg stream copy (no re-encoding)."""
+    cmd = [
+        "ffmpeg", "-y",
+        "-ss", f"{start_sec:.3f}",
+        "-i", movie_path,
+        "-t", f"{duration_sec:.3f}",
+        "-c", "copy",
+        "-avoid_negative_ts", "make_zero",
+        output_path,
+    ]
+    logger.info(f"Extracting chunk [{start_sec:.1f}s, {start_sec + duration_sec:.1f}s) → {output_path}")
+    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+
+
 def merge_clips_with_crossfade(
     clip_paths: List[str],
     clip_durations: List[float],
